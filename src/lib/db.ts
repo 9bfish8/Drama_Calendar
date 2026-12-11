@@ -25,6 +25,11 @@ create index if not exists ratings_drama_idx on ratings (drama_id);
 alter table ratings add column if not exists review text check (review is null or char_length(review) between 1 and 500);
 alter table ratings add column if not exists reviewed_at timestamptz;
 create index if not exists ratings_review_idx on ratings (drama_id, reviewed_at desc) where review is not null;
+create table if not exists likes (
+  voter char(64) not null, drama_id text not null,
+  created_at timestamptz not null default now(),
+  primary key (voter, drama_id));
+create index if not exists likes_drama_idx on likes (drama_id);
 `;
 
 /** 테이블·컬럼이 없으면 만든 뒤 연결을 돌려준다 (서버 인스턴스마다 한 번만 실행) */

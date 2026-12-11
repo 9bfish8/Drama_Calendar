@@ -76,6 +76,7 @@ const IDX: Record<string, Entry[]> = (() => {
   return idx;
 })();
 
+const BYID = new Map(DRAMAS.map((d) => [d.id, d]));
 const AIRED = DRAMAS.filter((d) => !d.u);
 const UPCOMING = DRAMAS.filter((d) => d.u);
 const startYm = (d: Drama): [number, number] | null => {
@@ -110,24 +111,44 @@ export default function Calendar() {
   const [myReviews, setMyReviews] = useState<Record<string, string>>({});
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(false);
+  const [myAt, setMyAt] = useState<Record<string, string>>({});
+  const [likes, setLikes] = useState<Record<string, number>>({});
+  const [myLikes, setMyLikes] = useState<Record<string, string>>({});
+  const [likeBusy, setLikeBusy] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [ptab, setPtab] = useState<"review" | "rating" | "like">("review");
   const [list, setList] = useState<ReviewList>(EMPTY_LIST);
   const [authState, setAuthState] = useState<AuthState>("load");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
   const dlg = useRef<HTMLDialogElement>(null);
+  const pdlg = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     let alive = true;
     fetch("/api/ratings", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((j: { signedIn: boolean; stats: Stats; mine: Record<string, number>; myReviews?: Record<string, string> }) => {
+      .then(
+        (j: {
+          signedIn: boolean;
+          stats: Stats;
+          likes?: Record<string, number>;
+          mine: Record<string, number>;
+          myReviews?: Record<string, string>;
+          myAt?: Record<string, string>;
+          myLikes?: Record<string, string>;
+        }) => {
         if (!alive) return;
         setStats(j.stats);
+        setLikes(j.likes ?? {});
         setMine(j.mine);
         setMyReviews(j.myReviews ?? {});
+        setMyAt(j.myAt ?? {});
+        setMyLikes(j.myLikes ?? {});
         setAuthState(j.signedIn ? "in" : "out");
-      })
+        },
+      )
       .catch(() => alive && setAuthState("err"));
     return () => {
       alive = false;
@@ -141,6 +162,13 @@ export default function Calendar() {
     if (!openId && el.open) el.close();
     setErr("");
   }, [openId]);
+
+  useEffect(() => {
+    const el = pdlg.current;
+    if (!el) return;
+    if (profileOpen && !el.open) el.showModal();
+    if (!profileOpen && el.open) el.close();
+  }, [profileOpen]);
 
   /* 상세 창을 열면 그 작품 리뷰를 불러온다 */
   const openRef = useRef<string | null>(null);
@@ -210,7 +238,10 @@ export default function Calendar() {
   async function saveReview(d: Drama, text: string) {
     if (authState !== "in") return login();
     if (!mine[d.id]) return setErr("리뷰를 남기려면 별점을 먼저 골라 주세요.");
-    if (!text && !window.confirm("내 리뷰를 삭제할까요?")) return;
+    if (!cleanReview(text)) {
+      if (!window.confirm("리뷰를 삭제하면 별점도 함께 지워져요. 삭제할까요?")) return;
+      return save(d, { score: 0 });
+    }
     await save(d, { score: mine[d.id], review: cleanReview(text) });
   }
 
@@ -249,11 +280,49 @@ export default function Calendar() {
         else delete c[d.id];
         return c;
       });
+      setMyAt((m) => {
+        const c = { ...m };
+        if (j.at) c[d.id] = j.at;
+        else delete c[d.id];
+        return c;
+      });
       if (payload.review !== undefined || hadReview || j.review) loadReviews(d.id);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "저장하지 못했어요");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function toggleLike(d: Drama) {
+    if (authState !== "in") return login();
+    if (likeBusy) return;
+    const liked = !myLikes[d.id];
+    setLikeBusy(true);
+    setErr("");
+    try {
+      const r = await fetch("/api/likes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dramaId: d.id, liked }),
+      });
+      const j = await r.json();
+      if (r.status === 401) {
+        setAuthState("out");
+        throw new Error("로그인이 만료됐어요. 다시 로그인해 주세요.");
+      }
+      if (!r.ok) throw new Error(j.error || "저장하지 못했어요");
+      setLikes((m) => ({ ...m, [d.id]: j.n }));
+      setMyLikes((m) => {
+        const c = { ...m };
+        if (j.liked && j.at) c[d.id] = j.at;
+        else delete c[d.id];
+        return c;
+      });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "저장하지 못했어요");
+    } finally {
+      setLikeBusy(false);
     }
   }
 
@@ -271,6 +340,40 @@ export default function Calendar() {
   const dayList = vis(IDX[sel]);
   const selD = pd(sel);
   const open = openId ? DRAMAS.find((d) => d.id === openId) ?? null : null;
+
+  const byTime = (at: Record<string, string>) => (ids: string[]) =>
+    ids
+      .map((id) => BYID.get(id))
+      .filter((d): d is Drama => !!d)
+      .sort((p, q) => (at[q.id] ?? "").localeCompare(at[p.id] ?? ""));
+  const pReviews = byTime(myAt)(Object.keys(myReviews));
+  const pRatings = byTime(myAt)(Object.keys(mine));
+  const pLikes = byTime(myLikes)(Object.keys(myLikes));
+  const pList = ptab === "review" ? pReviews : ptab === "rating" ? pRatings : pLikes;
+  const pItem = (d: Drama) => {
+    const at = ptab === "like" ? myLikes[d.id] : myAt[d.id];
+    return (
+      <li key={d.id}>
+        <button className="pitem" style={cv(d.c)} onClick={() => setOpenId(d.id)}>
+          <span className="pr1">
+            <b>{d.t}</b>
+            {at && <time dateTime={at}>{rdate(at)}</time>}
+          </span>
+          <span className="pm">
+            {CH[d.c]} · {d.u ? "2027 신작" : `${d.s.slice(0, 4)} ${slot(d)}`}
+            {ptab === "like" ? ` · ${status(d, today)}` : ""}
+          </span>
+          {ptab !== "like" && mine[d.id] ? (
+            <span className="rs" role="img" aria-label={`${mine[d.id]}점`}>
+              {"★".repeat(mine[d.id])}
+              <i>{"★".repeat(5 - mine[d.id])}</i>
+            </span>
+          ) : null}
+          {ptab === "review" && <span className="ptxt">{myReviews[d.id]}</span>}
+        </button>
+      </li>
+    );
+  };
 
   const ranked = DRAMAS.filter((d) => on.has(d.c) && avg(d.id))
     .sort((p, q) => avg(q.id) - avg(p.id) || stats[q.id].n - stats[p.id].n)
@@ -333,8 +436,8 @@ export default function Calendar() {
                 </button>
               ))}
               {authState === "in" ? (
-                <button className="xbtn ghost" onClick={() => signOut({ redirectTo: "/" })}>
-                  로그아웃
+                <button className="xbtn" onClick={() => setProfileOpen(true)}>
+                  <PersonIcon />내 프로필
                 </button>
               ) : authState === "out" ? (
                 <button className="xbtn" onClick={login}>
@@ -628,6 +731,18 @@ export default function Calendar() {
               <div className="pills">
                 <span className="pill">{status(open, today)}</span>
                 {open.ep ? <span className="pill dim">{open.ep}부작</span> : null}
+                {authState !== "err" && (
+                  <button
+                    className="likebtn"
+                    aria-pressed={!!myLikes[open.id]}
+                    aria-label={myLikes[open.id] ? "좋아요 취소" : "좋아요"}
+                    disabled={likeBusy || authState === "load"}
+                    onClick={() => toggleLike(open)}
+                  >
+                    <HeartIcon on={!!myLikes[open.id]} />
+                    좋아요 {likes[open.id] ?? 0}
+                  </button>
+                )}
               </div>
               <button className="close" aria-label="닫기" onClick={() => setOpenId(null)}>
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
@@ -667,7 +782,10 @@ export default function Calendar() {
                   {avg(open.id) ? <span className="cnt">{stats[open.id].n}명 참여</span> : null}
                 </div>
                 {!isRateable(open, today) ? (
-                  <span className="hint">방영이 시작되면 별점을 남길 수 있어요.</span>
+                  <>
+                    <span className="hint">방영이 시작되면 별점을 남길 수 있어요. 기대되면 좋아요를 눌러 두세요.</span>
+                    {err && <p className="err">{err}</p>}
+                  </>
                 ) : authState === "err" ? (
                   <span className="hint">별점 서버에 연결하지 못했어요.</span>
                 ) : (
@@ -766,7 +884,7 @@ export default function Calendar() {
                     <rect x="4" y="10" width="16" height="11" rx="2" />
                     <path d="M8 10V7a4 4 0 0 1 8 0v3" />
                   </svg>
-                  {authState === "in" ? "X로 로그인됨 · 별점과 리뷰는 이름 없이 공개돼요" : "X 계정당 한 표 · 이름은 저장하지 않아요"}
+                  {authState === "in" ? "X로 로그인됨 · 별점과 리뷰는 이름 없이 공개돼요 · 리뷰를 지우면 별점도 지워져요" : "X 계정당 한 표 · 이름은 저장하지 않아요"}
                 </div>
               </div>
 
@@ -807,7 +925,94 @@ export default function Calendar() {
           </div>
         )}
       </dialog>
+
+      <dialog
+        ref={pdlg}
+        className="pdlg"
+        aria-labelledby="pt"
+        onClose={() => setProfileOpen(false)}
+        onClick={(e) => e.target === pdlg.current && setProfileOpen(false)}
+      >
+        {profileOpen && (
+          <div>
+            <div className="ph">
+              <div className="pid">
+                <span className="avatar" aria-hidden="true">
+                  <PersonIcon />
+                </span>
+                <div>
+                  <small>익명 시청자 · X로 로그인됨</small>
+                  <h3 id="pt" className="disp">
+                    내 프로필
+                  </h3>
+                </div>
+              </div>
+              <button className="close" aria-label="닫기" onClick={() => setProfileOpen(false)}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+              <div className="ptabs" role="group" aria-label="내 기록">
+                {(
+                  [
+                    ["review", "리뷰", pReviews.length],
+                    ["rating", "별점", pRatings.length],
+                    ["like", "좋아요", pLikes.length],
+                  ] as const
+                ).map(([k, label, n]) => (
+                  <button key={k} aria-pressed={ptab === k} onClick={() => setPtab(k)}>
+                    <b>{n}</b>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="pb">
+              {pList.length ? (
+                <ul className="plist">{pList.map(pItem)}</ul>
+              ) : (
+                <p className="empty">
+                  {ptab === "review"
+                    ? "아직 남긴 리뷰가 없어요. 본 드라마를 눌러 별점과 리뷰를 남겨 보세요."
+                    : ptab === "rating"
+                      ? "아직 별점을 준 드라마가 없어요."
+                      : "하트를 누른 드라마가 여기에 모여요. 방영 예정작에도 누를 수 있어요."}
+                </p>
+              )}
+              <div className="pfoot">
+                <span>다른 사람에게는 이름 없이 보여요.</span>
+                <button className="ghostbtn" onClick={() => signOut({ redirectTo: "/" })}>
+                  로그아웃
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </dialog>
     </>
+  );
+}
+
+function PersonIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" />
+    </svg>
+  );
+}
+
+function HeartIcon({ on }: { on: boolean }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        d="M12 20.5s-7.5-4.6-9.3-9.2C1.5 8 3.6 4.5 7.1 4.5c2 0 3.5 1.1 4.9 2.9 1.4-1.8 2.9-2.9 4.9-2.9 3.5 0 5.6 3.5 4.4 6.8-1.8 4.6-9.3 9.2-9.3 9.2z"
+        fill={on ? "currentColor" : "none"}
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+    </svg>
   );
 }
 

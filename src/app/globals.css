@@ -263,3 +263,39 @@ dialog::backdrop { background: rgba(10, 10, 14, .6); }
 .rvlist .empty { margin: 0; font-size: 14px; color: var(--sub); }
 .rvlist .more { margin-top: 10px; width: 100%; height: 44px; border: 1.5px solid var(--line2); border-radius: 999px; background: #fff; color: var(--ink); font-size: 14px; font-weight: 600; }
 .rv .myrv { margin: 0; background: var(--ink2); border-radius: 14px; padding: 12px 14px; font-size: 15px; line-height: 1.6; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
+
+/* ---------- 좋아요 ---------- */
+.likebtn { margin-left: auto; height: 30px; padding: 0 12px 0 10px; border: 0; border-radius: 999px; background: rgba(0, 0, 0, .22); color: #fff; font-size: 13px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; }
+.likebtn svg { width: 16px; height: 16px; }
+.likebtn[aria-pressed="true"] { background: #fff; color: #e8173a; }
+.likebtn:disabled { opacity: .6; cursor: default; }
+
+/* ---------- 내 프로필 ---------- */
+.ph { background: var(--ink); color: #fff; padding: 28px 32px 24px; position: relative; display: flex; flex-direction: column; gap: 20px; }
+.pid { display: flex; align-items: center; gap: 14px; padding-right: 48px; }
+.avatar { width: 56px; height: 56px; border-radius: 50%; background: var(--hi); color: var(--ink); display: flex; align-items: center; justify-content: center; flex: none; }
+.avatar svg { width: 28px; height: 28px; }
+.pid small { font-size: 13px; color: var(--muted); font-weight: 600; }
+.pid h3 { margin: 2px 0 0; font-size: 34px; line-height: 1.1; }
+.ptabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.ptabs button { height: 68px; border: 0; border-radius: 16px; background: var(--ink2); color: var(--muted); font-size: 13px; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+.ptabs button b { font-family: var(--display); font-size: 24px; line-height: 1; color: #fff; font-weight: 400; }
+.ptabs button[aria-pressed="true"] { background: #fff; color: var(--ink); }
+.ptabs button[aria-pressed="true"] b { color: var(--ink); }
+.pb { padding: 22px 32px 26px; display: flex; flex-direction: column; gap: 16px; }
+.plist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.pitem { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 4px; background: var(--bg); color: var(--ink); border: 0; border-left: 6px solid var(--c); border-radius: 14px; padding: 14px 16px; }
+.pitem .pr1 { display: flex; align-items: baseline; gap: 10px; }
+.pitem .pr1 b { flex: 1; font-size: 16px; }
+.pitem time, .pitem .pm { font-size: 13px; color: var(--sub); }
+.pitem .rs { color: #e0a800; letter-spacing: 1px; font-size: 14px; margin-top: 2px; }
+.pitem .rs i { font-style: normal; color: #d3d3da; }
+.pitem .ptxt { font-size: 14px; line-height: 1.6; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.pb .empty { margin: 0; padding: 18px; border-radius: 14px; background: var(--bg); font-size: 14px; color: var(--sub); }
+.pfoot { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line2); padding-top: 14px; font-size: 13px; color: var(--sub); }
+.pfoot .ghostbtn { border-color: var(--line2); color: var(--ink); }
+@media (max-width: 760px) {
+  .ph { padding: 22px 20px 20px; }
+  .pb { padding: 18px 20px 22px; }
+  .pid h3 { font-size: 28px; }
+}

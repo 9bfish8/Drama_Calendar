@@ -1,6 +1,6 @@
 # 2026–2027 드라마 달력
 
-SBS · KBS2 · MBC · tvN 드라마(일일드라마 제외)를 달력으로 보여주고, **X 계정으로 로그인해 익명으로 별점과 리뷰(최대 500자)**를 남기는 Next.js 앱입니다.
+SBS · KBS2 · MBC · tvN 드라마(일일드라마 제외)를 달력으로 보여주고, **X 계정으로 로그인해 익명으로 별점·리뷰(최대 500자)·좋아요**를 남기고 내 프로필에서 모아 보는 Next.js 앱입니다.
 
 - Next.js 16 (App Router, TypeScript) · Auth.js v5 (X OAuth 2.0) · Postgres (`postgres` 드라이버, ORM 없음)
 - 1인 1표: X 계정마다 작품당 한 표만 저장됩니다. 다시 누르면 덮어쓰고, 같은 별을 누르면 취소돼요.
@@ -15,12 +15,13 @@ src/
     api/auth/[...nextauth]/     X 로그인 (Auth.js)
     api/ratings/route.ts        GET 평균·내 별점·내 리뷰 / POST 별점·리뷰 저장·취소
     api/reviews/route.ts        GET 작품별 리뷰 목록 (최신순, 20개씩, 작성자 정보 없음)
+    api/likes/route.ts          POST 좋아요 누르기·취소 (방영 예정작 포함)
   auth.ts                       Auth.js 설정 — 로그인 시 X ID → 해시로 바꾸고 원본은 버림
   components/Calendar.tsx       달력·라인업·별점 순위·타임라인 UI
   data/dramas.ts                드라마 데이터 (id는 별점 키라서 바꾸면 안 됨)
   lib/db.ts · voter.ts · schedule.ts
 scripts/
-  schema.sql                    ratings 테이블 (별점 + review 컬럼)
+  schema.sql                    ratings(별점·리뷰), likes(좋아요) 테이블
   init-db.mjs                   테이블 생성 스크립트
 ```
 
@@ -43,7 +44,7 @@ scripts/
 무료 Postgres(Neon, Supabase, Vercel Postgres 등)를 하나 만들고 연결 주소를 `DATABASE_URL`에 넣은 뒤:
 
 ```bash
-npm run db:init        # 생략해도 돼요: 앱이 처음 DB에 접속할 때 테이블·리뷰 컬럼을 자동으로 만들어요
+npm run db:init        # 생략해도 돼요: 앱이 처음 DB에 접속할 때 테이블·컬럼을 자동으로 만들어요
 ```
 
 ## 3. 로컬 실행
