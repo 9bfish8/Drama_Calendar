@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { signIn, signOut } from "next-auth/react";
 import { DRAMAS } from "@/data/dramas";
 import type { Channel, Drama } from "@/data/types";
+import { REVIEW_MAX, charLen, cleanReview, clip } from "@/lib/review";
 import { isRateable, todayKST } from "@/lib/schedule";
 
 /* ---------- 날짜 도우미 (UTC로 계산해서 서버·브라우저 결과를 맞춤) ---------- */
@@ -84,7 +85,12 @@ const startYm = (d: Drama): [number, number] | null => {
 };
 const status = (d: Drama, today: string) => (d.u || today < d.s ? "방영 예정" : d.e && today > d.e ? "종영" : "방영 중");
 
-type Stats = Record<string, { avg: number; n: number }>;
+type Stats = Record<string, { avg: number; n: number; r?: number }>;
+type Review = { score: number; text: string; at: string; mine: boolean };
+type ReviewList = { id: string; items: Review[]; next: number | null; loading: boolean; failed: boolean };
+const EMPTY_LIST: ReviewList = { id: "", items: [], next: null, loading: false, failed: false };
+const rdate = (iso: string) =>
+  new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", year: "numeric", month: "numeric", day: "numeric" }).format(new Date(iso));
 type AuthState = "load" | "in" | "out" | "err";
 
 export default function Calendar() {
@@ -101,6 +107,9 @@ export default function Calendar() {
 
   const [stats, setStats] = useState<Stats>({});
   const [mine, setMine] = useState<Record<string, number>>({});
+  const [myReviews, setMyReviews] = useState<Record<string, string>>({});
+  const [draft, setDraft] = useState("");
+  const [list, setList] = useState<ReviewList>(EMPTY_LIST);
   const [authState, setAuthState] = useState<AuthState>("load");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -111,10 +120,11 @@ export default function Calendar() {
     let alive = true;
     fetch("/api/ratings", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((j: { signedIn: boolean; stats: Stats; mine: Record<string, number> }) => {
+      .then((j: { signedIn: boolean; stats: Stats; mine: Record<string, number>; myReviews?: Record<string, string> }) => {
         if (!alive) return;
         setStats(j.stats);
         setMine(j.mine);
+        setMyReviews(j.myReviews ?? {});
         setAuthState(j.signedIn ? "in" : "out");
       })
       .catch(() => alive && setAuthState("err"));
@@ -130,6 +140,31 @@ export default function Calendar() {
     if (!openId && el.open) el.close();
     setErr("");
   }, [openId]);
+
+  /* 상세 창을 열면 그 작품 리뷰를 불러온다 */
+  const openRef = useRef<string | null>(null);
+  openRef.current = openId;
+  async function loadReviews(id: string, offset = 0) {
+    setList((l) => (l.id === id && offset ? { ...l, loading: true } : { ...EMPTY_LIST, id, loading: true }));
+    try {
+      const r = await fetch(`/api/reviews?dramaId=${encodeURIComponent(id)}&offset=${offset}`, { cache: "no-store" });
+      if (!r.ok) throw new Error();
+      const j: { items: Review[]; next: number | null } = await r.json();
+      if (openRef.current !== id) return;
+      setList((l) => ({ id, items: offset && l.id === id ? [...l.items, ...j.items] : j.items, next: j.next, loading: false, failed: false }));
+    } catch {
+      if (openRef.current === id) setList((l) => ({ ...l, id, loading: false, failed: true }));
+    }
+  }
+  const openDrama = openId ? DRAMAS.find((d) => d.id === openId) : undefined;
+  const canReview = !!openDrama && isRateable(openDrama, today);
+  useEffect(() => {
+    if (openId && canReview) loadReviews(openId);
+    else setList(EMPTY_LIST);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openId, canReview]);
+  const savedReview = openId ? myReviews[openId] ?? "" : "";
+  useEffect(() => setDraft(savedReview), [openId, savedReview]);
 
   const go = (y: number, m: number) => {
     let v = Math.max(YEARS[0] * 12, Math.min(YEARS[YEARS.length - 1] * 12 + 11, y * 12 + m));
@@ -164,13 +199,26 @@ export default function Calendar() {
     if (authState !== "in") return login();
     if (busy) return;
     const score = mine[d.id] === n ? 0 : n;
+    if (score === 0 && myReviews[d.id] && !window.confirm("별점을 취소하면 내 리뷰도 함께 지워져요. 취소할까요?")) return;
+    await save(d, { score });
+  }
+
+  async function saveReview(d: Drama, text: string) {
+    if (authState !== "in") return login();
+    if (!mine[d.id]) return setErr("리뷰를 남기려면 별점을 먼저 골라 주세요.");
+    await save(d, { score: mine[d.id], review: cleanReview(text) });
+  }
+
+  async function save(d: Drama, payload: { score: number; review?: string }) {
+    if (busy) return;
+    const hadReview = !!myReviews[d.id];
     setBusy(true);
     setErr("");
     try {
       const r = await fetch("/api/ratings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dramaId: d.id, score }),
+        body: JSON.stringify({ dramaId: d.id, ...payload }),
       });
       const j = await r.json();
       if (r.status === 401) {
@@ -190,6 +238,13 @@ export default function Calendar() {
         else delete c[d.id];
         return c;
       });
+      setMyReviews((m) => {
+        const c = { ...m };
+        if (j.review) c[d.id] = j.review;
+        else delete c[d.id];
+        return c;
+      });
+      if (payload.review !== undefined || hadReview || j.review) loadReviews(d.id);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "저장하지 못했어요");
     } finally {
@@ -549,7 +604,7 @@ export default function Calendar() {
             표시해요. &apos;확정&apos;이 아닌 날짜는 DramaWiki 예정 목록 기준이라 바뀔 수 있어요.
           </p>
           <p>
-            <b>별점과 개인정보</b> — X 로그인은 1인 1표 확인에만 써요. 계정 ID는 되돌릴 수 없는 해시로 바꿔 저장하고, 아이디·이름·프로필 사진은 저장하지 않아요.
+            <b>별점과 개인정보</b> — X 로그인은 1인 1표 확인에만 써요. 계정 ID는 되돌릴 수 없는 해시로 바꿔 저장하고, 아이디·이름·프로필 사진은 저장하지 않아요. 리뷰(최대 500자)도 작성자 표시 없이 공개돼요.
           </p>
           <p>2026년 12월 12일 기준 · 자료: 방송사 보도자료, 연예 매체, DramaWiki 편성 목록</p>
         </div>
@@ -640,8 +695,40 @@ export default function Calendar() {
                         ? mine[open.id]
                           ? `내 별점 ${mine[open.id]}점 · 같은 별을 다시 누르면 취소돼요`
                           : "별을 눌러 평가해 주세요"
-                        : "별을 누르면 X 로그인으로 이동해요"}
+                        : "별을 누르면 X 로그인으로 이동해요 · 로그인하면 리뷰도 쓸 수 있어요"}
                     </span>
+                    {authState === "in" && (
+                      <div className="rv">
+                        <label className="lbl" htmlFor="rvt">
+                          내 리뷰 <span>(선택 · 최대 {REVIEW_MAX}자)</span>
+                        </label>
+                        <textarea
+                          id="rvt"
+                          rows={4}
+                          value={draft}
+                          disabled={busy || !mine[open.id]}
+                          placeholder={mine[open.id] ? "이 드라마 어땠어요? 스포일러는 조심해 주세요." : "별점을 먼저 고르면 리뷰를 쓸 수 있어요."}
+                          onChange={(e) => setDraft(clip(e.target.value))}
+                        />
+                        <div className="rvbar">
+                          <span className="cnt">
+                            {charLen(draft)} / {REVIEW_MAX}
+                          </span>
+                          {myReviews[open.id] && (
+                            <button className="ghostbtn" disabled={busy} onClick={() => saveReview(open, "")}>
+                              삭제
+                            </button>
+                          )}
+                          <button
+                            className="savebtn"
+                            disabled={busy || !mine[open.id] || !cleanReview(draft) || cleanReview(draft) === (myReviews[open.id] ?? "")}
+                            onClick={() => saveReview(open, draft)}
+                          >
+                            {myReviews[open.id] ? "리뷰 수정" : "리뷰 등록"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {err && <p className="err">{err}</p>}
                   </>
                 )}
@@ -650,9 +737,43 @@ export default function Calendar() {
                     <rect x="4" y="10" width="16" height="11" rx="2" />
                     <path d="M8 10V7a4 4 0 0 1 8 0v3" />
                   </svg>
-                  {authState === "in" ? "X로 로그인됨 · 이름 없이 평균에만 반영돼요" : "X 계정당 한 표 · 이름은 저장하지 않아요"}
+                  {authState === "in" ? "X로 로그인됨 · 별점과 리뷰는 이름 없이 공개돼요" : "X 계정당 한 표 · 이름은 저장하지 않아요"}
                 </div>
               </div>
+
+              {canReview && authState !== "err" && (
+                <section className="rvlist" aria-label="시청자 리뷰">
+                  <h4>
+                    시청자 리뷰 <span>{stats[open.id]?.r ?? list.items.length}</span>
+                  </h4>
+                  {list.items.length ? (
+                    <ul>
+                      {list.items.map((r, i) => (
+                        <li key={`${r.at}-${i}`} className={r.mine ? "me" : undefined}>
+                          <div className="rh">
+                            <span className="rs" role="img" aria-label={`${r.score}점`}>
+                              {"★".repeat(r.score)}
+                              <i>{"★".repeat(5 - r.score)}</i>
+                            </span>
+                            {r.mine && <span className="metag">내 리뷰</span>}
+                            <time dateTime={r.at}>{rdate(r.at)}</time>
+                          </div>
+                          <p>{r.text}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="empty">
+                      {list.loading ? "불러오는 중…" : list.failed ? "리뷰를 불러오지 못했어요." : "아직 리뷰가 없어요. 첫 리뷰를 남겨 보세요."}
+                    </p>
+                  )}
+                  {list.next !== null && (
+                    <button className="more" disabled={list.loading} onClick={() => loadReviews(open.id, list.next ?? 0)}>
+                      {list.loading ? "불러오는 중…" : "리뷰 더 보기"}
+                    </button>
+                  )}
+                </section>
+              )}
             </div>
           </div>
         )}

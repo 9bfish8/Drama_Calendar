@@ -1,6 +1,6 @@
 # 2026–2027 드라마 달력
 
-SBS · KBS2 · MBC · tvN 드라마(일일드라마 제외)를 달력으로 보여주고, **X 계정으로 로그인해 익명으로 별점**을 남기는 Next.js 앱입니다.
+SBS · KBS2 · MBC · tvN 드라마(일일드라마 제외)를 달력으로 보여주고, **X 계정으로 로그인해 익명으로 별점과 리뷰(최대 500자)**를 남기는 Next.js 앱입니다.
 
 - Next.js 16 (App Router, TypeScript) · Auth.js v5 (X OAuth 2.0) · Postgres (`postgres` 드라이버, ORM 없음)
 - 1인 1표: X 계정마다 작품당 한 표만 저장됩니다. 다시 누르면 덮어쓰고, 같은 별을 누르면 취소돼요.
@@ -13,13 +13,14 @@ src/
   app/
     page.tsx                    달력 페이지
     api/auth/[...nextauth]/     X 로그인 (Auth.js)
-    api/ratings/route.ts        GET 평균·내 별점 / POST 별점 저장·취소
+    api/ratings/route.ts        GET 평균·내 별점·내 리뷰 / POST 별점·리뷰 저장·취소
+    api/reviews/route.ts        GET 작품별 리뷰 목록 (최신순, 20개씩, 작성자 정보 없음)
   auth.ts                       Auth.js 설정 — 로그인 시 X ID → 해시로 바꾸고 원본은 버림
   components/Calendar.tsx       달력·라인업·별점 순위·타임라인 UI
   data/dramas.ts                드라마 데이터 (id는 별점 키라서 바꾸면 안 됨)
   lib/db.ts · voter.ts · schedule.ts
 scripts/
-  schema.sql                    ratings 테이블
+  schema.sql                    ratings 테이블 (별점 + review 컬럼)
   init-db.mjs                   테이블 생성 스크립트
 ```
 
@@ -42,7 +43,7 @@ scripts/
 무료 Postgres(Neon, Supabase, Vercel Postgres 등)를 하나 만들고 연결 주소를 `DATABASE_URL`에 넣은 뒤:
 
 ```bash
-npm run db:init        # 또는 scripts/schema.sql을 DB의 SQL 편집기에 붙여넣어 실행
+npm run db:init        # 생략해도 돼요: 앱이 처음 DB에 접속할 때 테이블·리뷰 컬럼을 자동으로 만들어요
 ```
 
 ## 3. 로컬 실행
@@ -77,5 +78,6 @@ npm run dev                  # http://localhost:3000
 ## 알아둘 한계
 
 - **부계정**: 1표는 X 계정 단위라서, 한 사람이 X 계정을 여러 개 가지고 있으면 계정 수만큼 투표할 수 있어요. 막으려면 가입한 지 얼마 안 된 계정을 거르는 식의 추가 조건이 필요해요(X API 사용 등급에 따라 가능 여부가 달라요).
-- **요청 제한 없음**: 별점 API에 rate limit이 없어요. 트래픽이 생기면 Vercel Firewall이나 Upstash Ratelimit 같은 것을 붙이는 걸 권장해요.
+- **리뷰 관리 기능 없음**: 신고·숨김 기능이 없어요. 문제 리뷰는 DB에서 `update ratings set review = null, reviewed_at = null where drama_id = '...' and review like '...';`처럼 직접 지워야 해요.
+- **요청 제한 없음**: 별점·리뷰 API에 rate limit이 없어요. 트래픽이 생기면 Vercel Firewall이나 Upstash Ratelimit 같은 것을 붙이는 걸 권장해요.
 - **달력 날짜**: 정규 방송 요일로 채운 값이라 결방·연속 방송은 반영되지 않아요.
