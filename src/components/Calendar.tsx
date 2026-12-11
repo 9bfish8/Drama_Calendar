@@ -22,8 +22,10 @@ const fmt = (s: string) => {
 const CH: Record<Channel, string> = { tvN: "tvN", SBS: "SBS", MBC: "MBC", KBS: "KBS2" };
 const CHS = Object.keys(CH) as Channel[];
 const ORD: Record<Channel, number> = { tvN: 0, SBS: 1, MBC: 2, KBS: 3 };
-const Y0 = pd("2026-01-01");
-const Y1 = pd("2027-12-31");
+/** 달력에 보여 줄 연도 (2025년은 아직 자료가 없어 건너뜀) */
+const YEARS = [2024, 2026, 2027];
+const Y0 = pd(`${YEARS[0]}-01-01`);
+const Y1 = pd(`${YEARS[YEARS.length - 1]}-12-31`);
 const cv = (c: Channel) => ({ "--c": `var(--${c})` }) as React.CSSProperties;
 
 /** "토·일 밤 9:10" → "21:10" (시간이 없으면 null) */
@@ -87,7 +89,7 @@ type AuthState = "load" | "in" | "out" | "err";
 
 export default function Calendar() {
   const today = useMemo(() => todayKST(), []);
-  const inRange = today >= "2026-01-01" && today <= "2027-12-31";
+  const inRange = YEARS.includes(Number(today.slice(0, 4)));
   const T = pd(today);
 
   const [on, setOn] = useState<Set<Channel>>(() => new Set(CHS));
@@ -130,8 +132,15 @@ export default function Calendar() {
   }, [openId]);
 
   const go = (y: number, m: number) => {
-    const v = Math.max(2026 * 12, Math.min(2027 * 12 + 11, y * 12 + m));
-    const ny = Math.floor(v / 12), nm = v % 12;
+    let v = Math.max(YEARS[0] * 12, Math.min(YEARS[YEARS.length - 1] * 12 + 11, y * 12 + m));
+    let ny = Math.floor(v / 12);
+    if (!YEARS.includes(ny)) {
+      /* 자료가 없는 해는 건너뛰기: 앞으로 가면 다음 해 1월, 뒤로 가면 이전 해 12월 */
+      const fwd = v > ym[0] * 12 + ym[1];
+      ny = fwd ? YEARS.find((x) => x > ny)! : [...YEARS].reverse().find((x) => x < ny)!;
+      v = ny * 12 + (fwd ? 0 : 11);
+    }
+    const nm = v % 12;
     setYm([ny, nm]);
     const first = ky(new Date(Date.UTC(ny, nm, 1)));
     setSel(today.startsWith(first.slice(0, 7)) ? today : first);
@@ -287,7 +296,7 @@ export default function Calendar() {
                 뭐 보지?
               </h1>
               <p className="lede">
-                SBS · KBS2 · MBC · tvN 미니시리즈와 주말극 {AIRED.length}편, 2027년 공개 예정작 {UPCOMING.length}편을 한 달력에 모았어요.
+                SBS · KBS2 · MBC · tvN 미니시리즈와 주말극 {AIRED.length}편(2024 · 2026년), 2027년 공개 예정작 {UPCOMING.length}편을 한 달력에 모았어요.
               </p>
             </div>
             {tonight.length ? (
@@ -317,12 +326,19 @@ export default function Calendar() {
         <div className="wrap">
           <section className="calcard" aria-label="달력">
             <div className="mhead">
-              <button className="circ" aria-label="이전 달" disabled={y === 2026 && m === 0} onClick={() => go(y, m - 1)}>
+              <button className="circ" aria-label="이전 달" disabled={y === YEARS[0] && m === 0} onClick={() => go(y, m - 1)}>
                 ‹
               </button>
               <h2 className="disp">
                 {y}년 {m + 1}월
               </h2>
+              <div className="seg yrs" role="group" aria-label="연도">
+                {YEARS.map((yr) => (
+                  <button key={yr} aria-pressed={y === yr} onClick={() => go(yr, m)}>
+                    {yr}
+                  </button>
+                ))}
+              </div>
               <div className="seg" role="group" aria-label="표시 방식">
                 <button aria-pressed={!keyOnly} onClick={() => setKeyOnly(false)}>
                   방송일 전체
@@ -331,7 +347,7 @@ export default function Calendar() {
                   첫방·종영만
                 </button>
               </div>
-              <button className="circ" aria-label="다음 달" disabled={y === 2027 && m === 11} onClick={() => go(y, m + 1)}>
+              <button className="circ" aria-label="다음 달" disabled={y === YEARS[YEARS.length - 1] && m === 11} onClick={() => go(y, m + 1)}>
                 ›
               </button>
             </div>
@@ -523,6 +539,10 @@ export default function Calendar() {
           <p>
             <b>제외한 일일드라마</b> — KBS1 마리와 별난 아빠들 · 기쁜 우리 좋은 날 · 엄마가 미쳤어요 / KBS2 친밀한 리플리 · 붉은 진주 · 욕망의 덫 ·
             금지된 여자(2027) / MBC 첫 번째 남자 · 가족관계증명서
+          </p>
+          <p>
+            <b>2024년 제외작</b> — 일일드라마 KBS2 우아한 제국 · 피도 눈물도 없이 · 스캔들 · 신데렐라 게임 / MBC 세 번째 결혼 · 용감무쌍 용수정 · 친절한 선주씨,
+            그리고 1~2회짜리 단막극. 2025년 방영작은 아직 넣지 않았어요.
           </p>
           <p>
             <b>표시 기준</b> — 정규 방송 요일로 날짜를 채웠어요(결방·연속 편성 미반영). 방영 중인 작품의 종영일은 예정일이고, 2027년 신작은 첫 방송일만

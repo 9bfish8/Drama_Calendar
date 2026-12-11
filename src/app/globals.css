@@ -204,7 +204,8 @@ dialog::backdrop { background: rgba(10, 10, 14, .6); }
   .calcard { background: none; padding: 0; border-radius: 0; flex-basis: 100%; }
   .mhead { gap: 8px; margin-bottom: 10px; }
   .mhead h2 { font-size: 26px; order: -1; }
-  .seg { order: 3; width: 100%; }
+  .seg { order: 4; width: 100%; }
+  .yrs { order: 3; }
   .seg button { flex: 1; }
   .wk, .grid { gap: 4px; }
   .d { min-height: 48px; height: 48px; padding: 4px 2px; align-items: center; gap: 3px; background: #fff; box-shadow: none; border-radius: 10px; }
