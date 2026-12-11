@@ -109,6 +109,7 @@ export default function Calendar() {
   const [mine, setMine] = useState<Record<string, number>>({});
   const [myReviews, setMyReviews] = useState<Record<string, string>>({});
   const [draft, setDraft] = useState("");
+  const [editing, setEditing] = useState(false);
   const [list, setList] = useState<ReviewList>(EMPTY_LIST);
   const [authState, setAuthState] = useState<AuthState>("load");
   const [busy, setBusy] = useState(false);
@@ -164,7 +165,10 @@ export default function Calendar() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openId, canReview]);
   const savedReview = openId ? myReviews[openId] ?? "" : "";
-  useEffect(() => setDraft(savedReview), [openId, savedReview]);
+  useEffect(() => {
+    setDraft(savedReview);
+    setEditing(false);
+  }, [openId, savedReview]);
 
   const go = (y: number, m: number) => {
     let v = Math.max(YEARS[0] * 12, Math.min(YEARS[YEARS.length - 1] * 12 + 11, y * 12 + m));
@@ -206,6 +210,7 @@ export default function Calendar() {
   async function saveReview(d: Drama, text: string) {
     if (authState !== "in") return login();
     if (!mine[d.id]) return setErr("리뷰를 남기려면 별점을 먼저 골라 주세요.");
+    if (!text && !window.confirm("내 리뷰를 삭제할까요?")) return;
     await save(d, { score: mine[d.id], review: cleanReview(text) });
   }
 
@@ -697,38 +702,62 @@ export default function Calendar() {
                           : "별을 눌러 평가해 주세요"
                         : "별을 누르면 X 로그인으로 이동해요 · 로그인하면 리뷰도 쓸 수 있어요"}
                     </span>
-                    {authState === "in" && (
-                      <div className="rv">
-                        <label className="lbl" htmlFor="rvt">
-                          내 리뷰 <span>(선택 · 최대 {REVIEW_MAX}자)</span>
-                        </label>
-                        <textarea
-                          id="rvt"
-                          rows={4}
-                          value={draft}
-                          disabled={busy || !mine[open.id]}
-                          placeholder={mine[open.id] ? "이 드라마 어땠어요? 스포일러는 조심해 주세요." : "별점을 먼저 고르면 리뷰를 쓸 수 있어요."}
-                          onChange={(e) => setDraft(clip(e.target.value))}
-                        />
-                        <div className="rvbar">
-                          <span className="cnt">
-                            {charLen(draft)} / {REVIEW_MAX}
-                          </span>
-                          {myReviews[open.id] && (
+                    {authState === "in" &&
+                      (myReviews[open.id] && !editing ? (
+                        /* 이미 리뷰를 남겼으면 입력칸 대신 내 리뷰와 수정·삭제 버튼만 */
+                        <div className="rv">
+                          <div className="lbl">내 리뷰</div>
+                          <p className="myrv">{myReviews[open.id]}</p>
+                          <div className="rvbar">
+                            <span className="cnt" />
                             <button className="ghostbtn" disabled={busy} onClick={() => saveReview(open, "")}>
                               삭제
                             </button>
-                          )}
-                          <button
-                            className="savebtn"
-                            disabled={busy || !mine[open.id] || !cleanReview(draft) || cleanReview(draft) === (myReviews[open.id] ?? "")}
-                            onClick={() => saveReview(open, draft)}
-                          >
-                            {myReviews[open.id] ? "리뷰 수정" : "리뷰 등록"}
-                          </button>
+                            <button className="savebtn" disabled={busy} onClick={() => setEditing(true)}>
+                              수정
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      ) : (
+                        <div className="rv">
+                          <label className="lbl" htmlFor="rvt">
+                            {editing ? "리뷰 수정" : "리뷰 쓰기"} <span>(최대 {REVIEW_MAX}자)</span>
+                          </label>
+                          <textarea
+                            id="rvt"
+                            rows={4}
+                            value={draft}
+                            autoFocus={editing}
+                            disabled={busy || !mine[open.id]}
+                            placeholder={mine[open.id] ? "이 드라마 어땠어요? 스포일러는 조심해 주세요." : "별점을 먼저 고르면 리뷰를 쓸 수 있어요."}
+                            onChange={(e) => setDraft(clip(e.target.value))}
+                          />
+                          <div className="rvbar">
+                            <span className="cnt">
+                              {charLen(draft)} / {REVIEW_MAX}
+                            </span>
+                            {editing && (
+                              <button
+                                className="ghostbtn"
+                                disabled={busy}
+                                onClick={() => {
+                                  setDraft(myReviews[open.id] ?? "");
+                                  setEditing(false);
+                                }}
+                              >
+                                취소
+                              </button>
+                            )}
+                            <button
+                              className="savebtn"
+                              disabled={busy || !mine[open.id] || !cleanReview(draft) || cleanReview(draft) === (myReviews[open.id] ?? "")}
+                              onClick={() => saveReview(open, draft)}
+                            >
+                              {editing ? "저장" : "리뷰 등록"}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     {err && <p className="err">{err}</p>}
                   </>
                 )}
