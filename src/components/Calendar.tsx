@@ -84,6 +84,20 @@ const startYm = (d: Drama): [number, number] | null => {
   const [y, m] = d.s.split("-").map(Number);
   return [y, m - 1];
 };
+/** 그해에 방영했거나 방영 예정인 작품 (시작·종영 연도로 판단) */
+const inYear = (d: Drama, y: number) => Number(d.s.slice(0, 4)) <= y && Number((d.e ?? d.s).slice(0, 4)) >= y;
+const ymd = (s: string, withYear = true) => {
+  const d = pd(s);
+  return `${withYear ? d.getUTCFullYear() + "." : ""}${d.getUTCMonth() + 1}.${d.getUTCDate()}`;
+};
+/** 목록용 방영 기간: "2024.3.9 – 4.28", 신작은 "1.15 첫방" 등 */
+const period = (d: Drama) => {
+  if (d.q === "n") return "시기 미정";
+  if (d.q === "m") return `${Number(d.s.slice(5, 7))}월 예정`;
+  if (d.u) return `${ymd(d.s)} 첫방${d.q === "w" ? " 예정" : ""}`;
+  if (!d.e) return `${ymd(d.s)} –`;
+  return `${ymd(d.s)} – ${ymd(d.e, d.e.slice(0, 4) !== d.s.slice(0, 4))}${d.x ? " 예정" : ""}`;
+};
 const status = (d: Drama, today: string) => (d.u || today < d.s ? "방영 예정" : d.e && today > d.e ? "종영" : "방영 중");
 
 type Stats = Record<string, { avg: number; n: number; r?: number }>;
@@ -101,6 +115,8 @@ export default function Calendar() {
 
   const [on, setOn] = useState<Set<Channel>>(() => new Set(CHS));
   const [keyOnly, setKeyOnly] = useState(false);
+  const [view, setView] = useState<"cal" | "list">("cal");
+  const [lch, setLch] = useState<Channel | "all">("all");
   const [ym, setYm] = useState<[number, number]>(() => (inRange ? [T.getUTCFullYear(), T.getUTCMonth()] : [2026, 0]));
   const [sel, setSel] = useState(inRange ? today : "2026-01-01");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -375,6 +391,48 @@ export default function Calendar() {
     );
   };
 
+  /* 방송사별 목록 */
+  const yearList = DRAMAS.filter((d) => inYear(d, y)).sort((p, q) => p.s.localeCompare(q.s) || p.t.localeCompare(q.t));
+  const listGroups = (lch === "all" ? CHS : [lch])
+    .map((c) => ({ c, a: yearList.filter((d) => d.c === c) }))
+    .filter((g) => g.a.length);
+  const lItem = (d: Drama) => {
+    const st = status(d, today);
+    return (
+      <li key={d.id}>
+        <button className="litem" style={cv(d.c)} onClick={() => setOpenId(d.id)}>
+          <span className="lt">
+            <b>{d.t}</b>
+            <span className={`st${st === "방영 중" ? " on" : st === "방영 예정" ? " up" : ""}`}>{st}</span>
+          </span>
+          <span className="lm">
+            {d.u ? "2027 신작" : slot(d)} · {period(d)}
+            {d.ep ? ` · ${d.ep}부작` : ""}
+          </span>
+          <span className="lg">
+            {d.g} · {d.a}
+          </span>
+          <span className="lf">
+            {avg(d.id) ? (
+              <span className="sc">
+                ★ {avg(d.id).toFixed(1)} <small>({stats[d.id].n}명)</small>
+              </span>
+            ) : (
+              <small>{isRateable(d, today) ? "아직 별점 없음" : "방영 전"}</small>
+            )}
+            {stats[d.id]?.r ? <small>리뷰 {stats[d.id].r}</small> : null}
+            {likes[d.id] ? (
+              <span className={`lk2${myLikes[d.id] ? " me" : ""}`}>
+                <HeartIcon on={!!myLikes[d.id]} />
+                {likes[d.id]}
+              </span>
+            ) : null}
+          </span>
+        </button>
+      </li>
+    );
+  };
+
   const ranked = DRAMAS.filter((d) => on.has(d.c) && avg(d.id))
     .sort((p, q) => avg(q.id) - avg(p.id) || stats[q.id].n - stats[p.id].n)
     .slice(0, 8);
@@ -487,7 +545,65 @@ export default function Calendar() {
 
       <main className="main">
         <div className="wrap">
-          <section className="calcard" aria-label="달력">
+          <section className="calcard" aria-label={view === "cal" ? "달력" : "방송사별 드라마 목록"}>
+            <div className="vtabs" role="group" aria-label="보기 방식">
+              <button aria-pressed={view === "cal"} onClick={() => setView("cal")}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                  <rect x="3.5" y="5" width="17" height="15" rx="2.5" />
+                  <path d="M3.5 10h17M8 3v4M16 3v4" />
+                </svg>
+                달력
+              </button>
+              <button aria-pressed={view === "list"} onClick={() => setView("list")}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                  <path d="M9 6h11M9 12h11M9 18h11" />
+                  <circle cx="4.5" cy="6" r="1" fill="currentColor" />
+                  <circle cx="4.5" cy="12" r="1" fill="currentColor" />
+                  <circle cx="4.5" cy="18" r="1" fill="currentColor" />
+                </svg>
+                방송사별 목록
+              </button>
+            </div>
+            {view === "list" ? (
+              <div className="lview">
+                <div className="mhead">
+                  <h2 className="disp">{y}년 드라마</h2>
+                  <div className="seg yrs" role="group" aria-label="연도">
+                    {YEARS.map((yr) => (
+                      <button key={yr} aria-pressed={y === yr} onClick={() => go(yr, m)}>
+                        {yr}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="ltabs" role="group" aria-label="방송사">
+                  <button aria-pressed={lch === "all"} onClick={() => setLch("all")}>
+                    전체 <span>{yearList.length}</span>
+                  </button>
+                  {CHS.map((c) => (
+                    <button key={c} style={cv(c)} aria-pressed={lch === c} onClick={() => setLch(c)}>
+                      {CH[c]} <span>{yearList.filter((d) => d.c === c).length}</span>
+                    </button>
+                  ))}
+                </div>
+                {listGroups.length ? (
+                  listGroups.map((g) => (
+                    <div key={g.c} className="lgroup">
+                      {lch === "all" && (
+                        <h3 style={cv(g.c)}>
+                          {CH[g.c]} <span>{g.a.length}편</span>
+                        </h3>
+                      )}
+                      <ul className="lgrid">{g.a.map(lItem)}</ul>
+                    </div>
+                  ))
+                ) : (
+                  <p className="empty">이 해에는 이 방송사 작품이 없어요.</p>
+                )}
+                <p className="mnote">시작이나 종영이 그해에 걸친 작품을 모두 넣었어요. 일일드라마는 빠져 있어요.</p>
+              </div>
+            ) : (
+              <>
             <div className="mhead">
               <button className="circ" aria-label="이전 달" disabled={y === YEARS[0] && m === 0} onClick={() => go(y, m - 1)}>
                 ‹
@@ -597,9 +713,12 @@ export default function Calendar() {
               <span>테두리 칸 = 2027 첫방 예정</span>
               <span>정규 방송 요일 기준 · 결방 미반영</span>
             </div>
+              </>
+            )}
           </section>
 
           <aside className="side">
+            {view === "cal" && (
             <section className="daycard" id="day" aria-live="polite">
               <p className="eyebrow">
                 {sel === today ? "오늘 · " : ""}방송 {dayList.length}편
@@ -631,6 +750,7 @@ export default function Calendar() {
                 <p className="empty">이날은 선택한 방송사의 방송이 없어요.</p>
               )}
             </section>
+            )}
 
             <section className="rankcard" aria-label="시청자 별점">
               <h3 className="disp">시청자 별점</h3>
