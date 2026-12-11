@@ -1,0 +1,650 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { signIn, signOut } from "next-auth/react";
+import { DRAMAS } from "@/data/dramas";
+import type { Channel, Drama } from "@/data/types";
+import { isRateable, todayKST } from "@/lib/schedule";
+
+/* ---------- 날짜 도우미 (UTC로 계산해서 서버·브라우저 결과를 맞춤) ---------- */
+const W = "일월화수목금토";
+const DAY = 864e5;
+const pd = (s: string) => {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+};
+const ky = (d: Date) => d.toISOString().slice(0, 10);
+const fmt = (s: string) => {
+  const d = pd(s);
+  return `${d.getUTCFullYear()}.${d.getUTCMonth() + 1}.${d.getUTCDate()} (${W[d.getUTCDay()]})`;
+};
+
+const CH: Record<Channel, string> = { tvN: "tvN", SBS: "SBS", MBC: "MBC", KBS: "KBS2" };
+const CHS = Object.keys(CH) as Channel[];
+const ORD: Record<Channel, number> = { tvN: 0, SBS: 1, MBC: 2, KBS: 3 };
+const Y0 = pd("2026-01-01");
+const Y1 = pd("2027-12-31");
+const cv = (c: Channel) => ({ "--c": `var(--${c})` }) as React.CSSProperties;
+
+/** "토·일 밤 9:10" → "21:10" (시간이 없으면 null) */
+function clock(tm: string): string | null {
+  const m = tm.match(/(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  let h = Number(m[1]);
+  if (/밤|저녁/.test(tm) && h < 12) h += 12;
+  return `${String(h).padStart(2, "0")}:${m[2]}`;
+}
+/** 편성 블록 이름 */
+function slot(d: Drama): string {
+  const w = (d.w ?? []).join();
+  if (d.c === "KBS" && d.g.includes("주말극")) return "주말드라마";
+  if (w === "6,0") return "토일드라마";
+  if (w === "5,6") return "금토드라마";
+  if (w === "1,2") return "월화드라마";
+  if (w === "3,4") return "수목드라마";
+  if (w === "4") return "목요드라마";
+  return "드라마";
+}
+
+type Entry = { d: Drama; f: boolean; l: boolean; time: string | null };
+
+/* 날짜별 방송 목록: 정규 방송 요일 + 첫방·종영일. 2027 신작은 첫방일만 */
+const IDX: Record<string, Entry[]> = (() => {
+  const idx: Record<string, Entry[]> = {};
+  const push = (k: string, e: Omit<Entry, "time">) => (idx[k] ??= []).push({ ...e, time: clock(e.d.tm) });
+  for (const d of DRAMAS) {
+    if (d.q === "m" || d.q === "n") continue;
+    if (d.u) {
+      push(d.s, { d, f: true, l: false });
+      continue;
+    }
+    const E = d.e ? pd(d.e) : Y1;
+    const end = E > Y1 ? Y1 : E;
+    for (let t = Math.max(+pd(d.s), +Y0); t <= +end; t += DAY) {
+      const day = new Date(t);
+      const k = ky(day);
+      const f = k === d.s;
+      const l = !d.x && k === d.e;
+      if (d.w?.includes(day.getUTCDay()) || f || l) push(k, { d, f, l });
+    }
+  }
+  for (const a of Object.values(idx))
+    a.sort((p, q) => (p.time ?? "99").localeCompare(q.time ?? "99") || ORD[p.d.c] - ORD[q.d.c]);
+  return idx;
+})();
+
+const AIRED = DRAMAS.filter((d) => !d.u);
+const UPCOMING = DRAMAS.filter((d) => d.u);
+const startYm = (d: Drama): [number, number] | null => {
+  if (d.q === "n") return null;
+  const [y, m] = d.s.split("-").map(Number);
+  return [y, m - 1];
+};
+const status = (d: Drama, today: string) => (d.u || today < d.s ? "방영 예정" : d.e && today > d.e ? "종영" : "방영 중");
+
+type Stats = Record<string, { avg: number; n: number }>;
+type AuthState = "load" | "in" | "out" | "err";
+
+export default function Calendar() {
+  const today = useMemo(() => todayKST(), []);
+  const inRange = today >= "2026-01-01" && today <= "2027-12-31";
+  const T = pd(today);
+
+  const [on, setOn] = useState<Set<Channel>>(() => new Set(CHS));
+  const [keyOnly, setKeyOnly] = useState(false);
+  const [ym, setYm] = useState<[number, number]>(() => (inRange ? [T.getUTCFullYear(), T.getUTCMonth()] : [2026, 0]));
+  const [sel, setSel] = useState(inRange ? today : "2026-01-01");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+
+  const [stats, setStats] = useState<Stats>({});
+  const [mine, setMine] = useState<Record<string, number>>({});
+  const [authState, setAuthState] = useState<AuthState>("load");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const dlg = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/ratings", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+      .then((j: { signedIn: boolean; stats: Stats; mine: Record<string, number> }) => {
+        if (!alive) return;
+        setStats(j.stats);
+        setMine(j.mine);
+        setAuthState(j.signedIn ? "in" : "out");
+      })
+      .catch(() => alive && setAuthState("err"));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = dlg.current;
+    if (!el) return;
+    if (openId && !el.open) el.showModal();
+    if (!openId && el.open) el.close();
+    setErr("");
+  }, [openId]);
+
+  const go = (y: number, m: number) => {
+    const v = Math.max(2026 * 12, Math.min(2027 * 12 + 11, y * 12 + m));
+    const ny = Math.floor(v / 12), nm = v % 12;
+    setYm([ny, nm]);
+    const first = ky(new Date(Date.UTC(ny, nm, 1)));
+    setSel(today.startsWith(first.slice(0, 7)) ? today : first);
+  };
+
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (dlg.current?.open) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key === "ArrowLeft") go(ym[0], ym[1] - 1);
+      if (e.key === "ArrowRight") go(ym[0], ym[1] + 1);
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  });
+
+  const login = () => signIn("twitter", { redirectTo: window.location.href });
+
+  async function rate(d: Drama, n: number) {
+    if (authState !== "in") return login();
+    if (busy) return;
+    const score = mine[d.id] === n ? 0 : n;
+    setBusy(true);
+    setErr("");
+    try {
+      const r = await fetch("/api/ratings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dramaId: d.id, score }),
+      });
+      const j = await r.json();
+      if (r.status === 401) {
+        setAuthState("out");
+        throw new Error("로그인이 만료됐어요. 다시 로그인해 주세요.");
+      }
+      if (!r.ok) throw new Error(j.error || "저장하지 못했어요");
+      setStats((s) => {
+        const c = { ...s };
+        if (j.stat) c[d.id] = j.stat;
+        else delete c[d.id];
+        return c;
+      });
+      setMine((m) => {
+        const c = { ...m };
+        if (j.mine) c[d.id] = j.mine;
+        else delete c[d.id];
+        return c;
+      });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "저장하지 못했어요");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /* ---------- 화면 데이터 ---------- */
+  const vis = (a?: Entry[]) => (a ?? []).filter((o) => on.has(o.d.c) && (!keyOnly || o.f || o.l));
+  const avg = (id: string) => stats[id]?.avg ?? 0;
+
+  const tonight = (IDX[today] ?? []).filter((o) => on.has(o.d.c) && !o.d.u);
+  const [y, m] = ym;
+  const first = new Date(Date.UTC(y, m, 1));
+  const lastDate = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  const cells = Math.ceil((first.getUTCDay() + lastDate) / 7) * 7;
+  const start = +first - first.getUTCDay() * DAY;
+  const monthOnly = UPCOMING.filter((d) => d.q === "m" && on.has(d.c) && startYm(d)?.[0] === y && startYm(d)?.[1] === m);
+  const dayList = vis(IDX[sel]);
+  const selD = pd(sel);
+  const open = openId ? DRAMAS.find((d) => d.id === openId) ?? null : null;
+
+  const ranked = DRAMAS.filter((d) => on.has(d.c) && avg(d.id))
+    .sort((p, q) => avg(q.id) - avg(p.id) || stats[q.id].n - stats[p.id].n)
+    .slice(0, 8);
+
+  const soonList = UPCOMING.filter((d) => on.has(d.c) && d.q !== "m" && d.q !== "n" && d.s >= today)
+    .sort((p, q) => p.s.localeCompare(q.s))
+    .slice(0, 6);
+  const allGroups = [
+    ...Array.from({ length: 12 }, (_, i) => ({ h: `${i + 1}월`, a: UPCOMING.filter((d) => on.has(d.c) && startYm(d)?.[1] === i) })),
+    { h: "시기 미정", a: UPCOMING.filter((d) => on.has(d.c) && d.q === "n") },
+  ].filter((g) => g.a.length);
+  const shortDate = (d: Drama) => {
+    if (d.q === "n") return "미정";
+    if (d.q === "m") return `${Number(d.s.slice(5, 7))}월`;
+    const s = pd(d.s);
+    return `${s.getUTCMonth() + 1}.${s.getUTCDate()} ${W[s.getUTCDay()]}`;
+  };
+
+  const SCard = ({ d }: { d: Drama }) => (
+    <button className="scard" style={cv(d.c)} onClick={() => setOpenId(d.id)}>
+      <span className="row1">
+        <span className="chtag">{CH[d.c]}</span>
+        <span className={`q${d.q === "c" ? " ok" : ""}`}>{d.q === "c" ? "첫방 확정" : d.q === "w" ? "예정" : "시기만 공개"}</span>
+      </span>
+      <span className="date">{shortDate(d)}</span>
+      <b>{d.t}</b>
+      <span className="a">{d.a}</span>
+    </button>
+  );
+
+  return (
+    <>
+      <header className="top">
+        <div className="wrap">
+          <nav className="nav">
+            <div className="logo">
+              <span className="tv" aria-hidden="true">
+                <i />
+              </span>
+              드라마 달력
+            </div>
+            <div className="navr" role="group" aria-label="방송사 필터와 로그인">
+              {CHS.map((c) => (
+                <button
+                  key={c}
+                  className="fch"
+                  style={cv(c)}
+                  aria-pressed={on.has(c)}
+                  onClick={() =>
+                    setOn((s) => {
+                      const n = new Set(s);
+                      if (n.has(c)) n.delete(c);
+                      else n.add(c);
+                      return n.size ? n : s;
+                    })
+                  }
+                >
+                  {CH[c]}
+                </button>
+              ))}
+              {authState === "in" ? (
+                <button className="xbtn ghost" onClick={() => signOut({ redirectTo: "/" })}>
+                  로그아웃
+                </button>
+              ) : authState === "out" ? (
+                <button className="xbtn" onClick={login}>
+                  <XLogo />
+                  X로 로그인
+                </button>
+              ) : null}
+            </div>
+          </nav>
+
+          <div className="hero">
+            <div className="hero-l">
+              <p className="eyebrow">
+                {T.getUTCMonth() + 1}월 {T.getUTCDate()}일 {W[T.getUTCDay()]}요일 · 오늘 밤{tonight.length ? ` ${tonight.length}편` : ""}
+              </p>
+              <h1 className="disp">
+                오늘 밤엔
+                <br />
+                뭐 보지?
+              </h1>
+              <p className="lede">
+                SBS · KBS2 · MBC · tvN 미니시리즈와 주말극 {AIRED.length}편, 2027년 공개 예정작 {UPCOMING.length}편을 한 달력에 모았어요.
+              </p>
+            </div>
+            {tonight.length ? (
+              <div className="tonight">
+                {tonight.map((o) => (
+                  <button key={o.d.id} className="tcard" style={cv(o.d.c)} onClick={() => setOpenId(o.d.id)}>
+                    <span className="bar">
+                      <span>{CH[o.d.c]}</span>
+                      <span>{slot(o.d)}</span>
+                    </span>
+                    <span className="body" data-ch={CH[o.d.c]}>
+                      <span className="time">{o.time ?? "밤"}</span>
+                      <span className="t">{o.d.t}</span>
+                      <span className="g">{o.d.g}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="tonight-empty">오늘은 선택한 방송사의 미니시리즈·주말극 방송이 없어요. 달력에서 다른 날을 골라 보세요.</p>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="main">
+        <div className="wrap">
+          <section className="calcard" aria-label="달력">
+            <div className="mhead">
+              <button className="circ" aria-label="이전 달" disabled={y === 2026 && m === 0} onClick={() => go(y, m - 1)}>
+                ‹
+              </button>
+              <h2 className="disp">
+                {y}년 {m + 1}월
+              </h2>
+              <div className="seg" role="group" aria-label="표시 방식">
+                <button aria-pressed={!keyOnly} onClick={() => setKeyOnly(false)}>
+                  방송일 전체
+                </button>
+                <button aria-pressed={keyOnly} onClick={() => setKeyOnly(true)}>
+                  첫방·종영만
+                </button>
+              </div>
+              <button className="circ" aria-label="다음 달" disabled={y === 2027 && m === 11} onClick={() => go(y, m + 1)}>
+                ›
+              </button>
+            </div>
+            <div className="wk">
+              {[...W].map((w) => (
+                <div key={w}>{w}</div>
+              ))}
+            </div>
+            <div className="grid">
+              {Array.from({ length: cells }, (_, i) => {
+                const d = new Date(start + i * DAY);
+                const k = ky(d);
+                const a = vis(IDX[k]);
+                const dow = d.getUTCDay();
+                const cls = ["d", d.getUTCMonth() !== m && "out", dow === 0 && "sun", dow === 6 && "sat", k === today && "today", k === sel && "sel"]
+                  .filter(Boolean)
+                  .join(" ");
+                const pick = () => {
+                  if (d.getUTCMonth() !== m || d.getUTCFullYear() !== y) setYm([d.getUTCFullYear(), d.getUTCMonth()]);
+                  setSel(k);
+                };
+                return (
+                  <div
+                    key={k}
+                    className={cls}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일, ${a.length}편`}
+                    aria-pressed={k === sel}
+                    onClick={() => {
+                      pick();
+                      if (window.innerWidth <= 760) document.getElementById("day")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+                    }}
+                    onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), pick())}
+                  >
+                    <span className="n">{d.getUTCDate()}</span>
+                    <span className="dots" aria-hidden="true">
+                      {a.map((o) => (
+                        <i key={o.d.id} className={o.f || o.l ? "f" : ""} style={cv(o.d.c)} />
+                      ))}
+                    </span>
+                    <span className="chips">
+                      {a.slice(0, 4).map((o) => (
+                        <span
+                          key={o.d.id}
+                          className={`chip${o.d.u ? " up" : ""}`}
+                          style={cv(o.d.c)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            pick();
+                            setOpenId(o.d.id);
+                          }}
+                        >
+                          {o.f ? <span className="tag">첫</span> : o.l ? <span className="tag">끝</span> : null}
+                          {o.d.t}
+                        </span>
+                      ))}
+                      {a.length > 4 && <span className="more">+{a.length - 4}편</span>}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            {monthOnly.length > 0 && (
+              <p className="mnote">
+                이달 공개 예정(날짜 미정):{" "}
+                {monthOnly.map((d, i) => (
+                  <span key={d.id}>
+                    {i > 0 && ", "}
+                    <button className="lk" onClick={() => setOpenId(d.id)}>
+                      {d.t}
+                    </button>
+                  </span>
+                ))}
+              </p>
+            )}
+            <div className="legend">
+              <span>
+                <span className="tag">첫</span>첫 방송
+              </span>
+              <span>
+                <span className="tag">끝</span>최종회
+              </span>
+              <span>테두리 칸 = 2027 첫방 예정</span>
+              <span>정규 방송 요일 기준 · 결방 미반영</span>
+            </div>
+          </section>
+
+          <aside className="side">
+            <section className="daycard" id="day" aria-live="polite">
+              <p className="eyebrow">
+                {sel === today ? "오늘 · " : ""}방송 {dayList.length}편
+              </p>
+              <h3 className="disp">
+                {selD.getUTCFullYear() !== T.getUTCFullYear() ? `${selD.getUTCFullYear()}년 ` : ""}
+                {selD.getUTCMonth() + 1}월 {selD.getUTCDate()}일 {W[selD.getUTCDay()]}요일
+              </h3>
+              {dayList.length ? (
+                <div className="dlist">
+                  {dayList.map((o) => (
+                    <button key={o.d.id} className="ditem" style={cv(o.d.c)} onClick={() => setOpenId(o.d.id)}>
+                      <span className="time">{o.time ?? "밤"}</span>
+                      <span className="tx">
+                        <b>
+                          {o.d.t}
+                          {o.f ? <span className="badge">{o.d.u && o.d.q === "w" ? "첫방 예정" : "첫 방송"}</span> : o.l ? <span className="badge">최종회</span> : null}
+                        </b>
+                        <span className="g">
+                          {CH[o.d.c]} · {o.d.g}
+                          {avg(o.d.id) ? ` · ★${avg(o.d.id).toFixed(1)}` : ""}
+                        </span>
+                      </span>
+                      <span className="dot" />
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="empty">이날은 선택한 방송사의 방송이 없어요.</p>
+              )}
+            </section>
+
+            <section className="rankcard" aria-label="시청자 별점">
+              <h3 className="disp">시청자 별점</h3>
+              <p>X 계정당 한 표, 이름 없이 평균만 공개돼요.</p>
+              {authState === "load" ? (
+                <p className="empty">별점을 불러오는 중…</p>
+              ) : authState === "err" ? (
+                <p className="empty">별점 서버에 연결하지 못했어요.</p>
+              ) : ranked.length ? (
+                <ol className="rank">
+                  {ranked.map((d, i) => (
+                    <li key={d.id}>
+                      <button style={cv(d.c)} onClick={() => setOpenId(d.id)}>
+                        <span className="no">{i + 1}</span>
+                        <span className="bar" />
+                        <span className="tx">
+                          <b>{d.t}</b>
+                          <span className="g">
+                            {CH[d.c]} · {stats[d.id].n}명
+                          </span>
+                        </span>
+                        <span className="sc">★ {avg(d.id).toFixed(1)}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="empty">아직 별점이 없어요. 본 드라마를 눌러 첫 별점을 남겨 보세요.</p>
+              )}
+            </section>
+          </aside>
+        </div>
+      </main>
+
+      <section className="soon" aria-label="2027 공개 예정작">
+        <div className="wrap">
+          <div className="soon-h">
+            <h2 className="disp">{y >= 2027 || today >= "2027-01-01" ? "곧 시작해요" : "2027년, 곧 시작해요"}</h2>
+            <button className="textbtn" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>
+              {showAll ? "접기" : `공개 예정작 ${UPCOMING.length}편 전체 보기 →`}
+            </button>
+          </div>
+          {soonList.length > 0 && (
+            <div className="sgrid">
+              {soonList.map((d) => (
+                <SCard key={d.id} d={d} />
+              ))}
+            </div>
+          )}
+          {showAll && (
+            <div className="sall">
+              {allGroups.map((g) => (
+                <div key={g.h}>
+                  <h3>{g.h}</h3>
+                  <div className="sgrid">
+                    {g.a.map((d) => (
+                      <SCard key={d.id} d={d} />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <footer className="foot">
+        <div className="wrap">
+          <p>
+            <b>제외한 일일드라마</b> — KBS1 마리와 별난 아빠들 · 기쁜 우리 좋은 날 · 엄마가 미쳤어요 / KBS2 친밀한 리플리 · 붉은 진주 · 욕망의 덫 ·
+            금지된 여자(2027) / MBC 첫 번째 남자 · 가족관계증명서
+          </p>
+          <p>
+            <b>표시 기준</b> — 정규 방송 요일로 날짜를 채웠어요(결방·연속 편성 미반영). 방영 중인 작품의 종영일은 예정일이고, 2027년 신작은 첫 방송일만
+            표시해요. &apos;확정&apos;이 아닌 날짜는 DramaWiki 예정 목록 기준이라 바뀔 수 있어요.
+          </p>
+          <p>
+            <b>별점과 개인정보</b> — X 로그인은 1인 1표 확인에만 써요. 계정 ID는 되돌릴 수 없는 해시로 바꿔 저장하고, 아이디·이름·프로필 사진은 저장하지 않아요.
+          </p>
+          <p>2026년 12월 12일 기준 · 자료: 방송사 보도자료, 연예 매체, DramaWiki 편성 목록</p>
+        </div>
+      </footer>
+
+      <dialog ref={dlg} aria-labelledby="dt" onClose={() => setOpenId(null)} onClick={(e) => e.target === dlg.current && setOpenId(null)}>
+        {open && (
+          <div>
+            <div className="dh" style={cv(open.c)}>
+              <small>
+                {CH[open.c]} · {open.u ? "2027 신작" : slot(open)} · {open.g}
+              </small>
+              <h3 id="dt" className="disp">
+                {open.t}
+              </h3>
+              <div className="pills">
+                <span className="pill">{status(open, today)}</span>
+                {open.ep ? <span className="pill dim">{open.ep}부작</span> : null}
+              </div>
+              <button className="close" aria-label="닫기" onClick={() => setOpenId(null)}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+            </div>
+            <div className="db">
+              <dl>
+                <dt>{open.u ? "방송 시기" : "방영 기간"}</dt>
+                <dd>
+                  {open.u
+                    ? open.q === "c"
+                      ? `${fmt(open.s)} 첫 방송`
+                      : open.q === "w"
+                        ? `${fmt(open.s)} 첫 방송 예정`
+                        : open.q === "m"
+                          ? `${open.s.slice(0, 4)}년 ${Number(open.s.slice(5, 7))}월 중 예정`
+                          : "2027년 방송 예정 · 시기 미정"
+                    : `${fmt(open.s)} – ${open.e ? fmt(open.e) + (open.x ? " 예정" : "") : "미정"}`}
+                </dd>
+                <dt>편성</dt>
+                <dd>{open.tm}</dd>
+                <dt>출연</dt>
+                <dd>{open.a}</dd>
+              </dl>
+              <p>{open.d}</p>
+              {open.n && <p className="nt">{open.n}</p>}
+              {open.q === "w" && <p className="nt">첫 방송일은 DramaWiki 예정 목록 기준이라 공식 발표 전에 바뀔 수 있어요.</p>}
+
+              <div className="rate">
+                <div className="avgrow">
+                  <div>
+                    <div className="lbl">시청자 평균</div>
+                    {avg(open.id) ? <div className="avg">★ {avg(open.id).toFixed(1)}</div> : <div className="none">아직 별점이 없어요</div>}
+                  </div>
+                  {avg(open.id) ? <span className="cnt">{stats[open.id].n}명 참여</span> : null}
+                </div>
+                {!isRateable(open, today) ? (
+                  <span className="hint">방영이 시작되면 별점을 남길 수 있어요.</span>
+                ) : authState === "err" ? (
+                  <span className="hint">별점 서버에 연결하지 못했어요.</span>
+                ) : (
+                  <>
+                    <div>
+                      <div className="lbl" style={{ color: "#fff", fontSize: 14, marginBottom: 8 }}>
+                        내 별점
+                      </div>
+                      <div className="stars" role="group" aria-label="내 별점">
+                        {[1, 2, 3, 4, 5].map((n) => (
+                          <button
+                            key={n}
+                            aria-label={`${n}점`}
+                            aria-pressed={mine[open.id] === n}
+                            disabled={busy || authState === "load"}
+                            onClick={() => rate(open, n)}
+                          >
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                              <path
+                                fill={n <= (mine[open.id] ?? 0) ? "#FFD60A" : "#3A3A44"}
+                                d="M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.3L12 17.1l-5.7 3.1 1.2-6.3L2.8 9.5l6.4-.8z"
+                              />
+                            </svg>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <span className="hint">
+                      {authState === "in"
+                        ? mine[open.id]
+                          ? `내 별점 ${mine[open.id]}점 · 같은 별을 다시 누르면 취소돼요`
+                          : "별을 눌러 평가해 주세요"
+                        : "별을 누르면 X 로그인으로 이동해요"}
+                    </span>
+                    {err && <p className="err">{err}</p>}
+                  </>
+                )}
+                <div className="foot2">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                    <rect x="4" y="10" width="16" height="11" rx="2" />
+                    <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+                  </svg>
+                  {authState === "in" ? "X로 로그인됨 · 이름 없이 평균에만 반영돼요" : "X 계정당 한 표 · 이름은 저장하지 않아요"}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </dialog>
+    </>
+  );
+}
+
+function XLogo() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path fill="currentColor" d="M18.2 2.3h3.3l-7.2 8.2 8.5 11.2h-6.6l-5.2-6.8-6 6.8H1.7l7.7-8.8L1.3 2.3H8l4.7 6.2zm-1.1 17.5h1.8L7.1 4.1h-2z" />
+    </svg>
+  );
+}
