@@ -17,6 +17,7 @@
   --SBS: #2554e8;
   --MBC: #0e8c80;
   --KBS: #7a4be0;
+  --JTBC: #c25100;
   --display: "Black Han Sans", "IBM Plex Sans KR", sans-serif;
 }
 * { box-sizing: border-box; min-width: 0; }
@@ -183,6 +184,8 @@ dialog::backdrop { background: rgba(10, 10, 14, .6); }
   .nav { gap: 12px 8px; justify-content: flex-start; }
   .navr { display: contents; }
   .navr .xbtn { order: 0; margin-left: auto; height: 40px; padding: 0 14px; font-size: 14px; }
+  .navr .sbtn { order: 0; margin-left: auto; width: 40px; height: 40px; }
+  .navr .sbtn + .xbtn { margin-left: 0; }
   .nav::after { content: ""; order: 1; flex-basis: 100%; }
   .fch { order: 2; height: 40px; padding: 0 12px; font-size: 14px; }
   .hero { display: block; }
@@ -338,4 +341,37 @@ dialog::backdrop { background: rgba(10, 10, 14, .6); }
   .litem { background: #fff; }
   .ltabs { flex-wrap: nowrap; overflow-x: auto; margin: 0 -20px 16px; padding: 0 20px 2px; }
   .ltabs button { flex: none; height: 40px; }
+}
+
+/* ---------- 검색 ---------- */
+.sbtn { width: 44px; height: 44px; flex: none; border-radius: 50%; border: 2px solid #3a3a44; background: transparent; color: #fff; display: inline-flex; align-items: center; justify-content: center; margin-left: 8px; }
+.sbtn svg { width: 20px; height: 20px; }
+.sbtn:hover { border-color: #fff; }
+.navr .sbtn + .xbtn { margin-left: 0; }
+.sdlg { width: min(680px, calc(100vw - 24px)); margin-top: 8vh; max-height: 84dvh; }
+.sdlg > div { display: flex; flex-direction: column; max-height: 84dvh; }
+.sh { position: relative; display: flex; align-items: center; gap: 12px; padding: 18px 76px 18px 22px; background: var(--ink); color: #fff; }
+.sh > svg { width: 22px; height: 22px; flex: none; color: var(--hi); }
+.sh input { flex: 1; min-width: 0; height: 48px; border: 0; border-radius: 12px; background: var(--ink2); color: #fff; font: inherit; font-size: 17px; padding: 0 14px; }
+.sh input::placeholder { color: #8a8b96; }
+.sh input:focus { outline: 2px solid var(--hi); outline-offset: 0; }
+.sh .close { top: 50%; transform: translateY(-50%); right: 18px; background: var(--ink2); }
+.sb { overflow-y: auto; padding: 18px 22px 22px; }
+.shint p, .sempty, .scount { margin: 0; font-size: 14px; color: var(--sub); }
+.schips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.schips button { height: 40px; padding: 0 14px; border: 1.5px solid var(--line2); border-radius: 999px; background: #fff; color: var(--ink); font-size: 14px; font-weight: 600; }
+.scount { margin-bottom: 10px; }
+.slist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sitem { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 4px; background: var(--bg); color: var(--ink); border: 0; border-left: 6px solid var(--c); border-radius: 14px; padding: 12px 16px; }
+.sitem .lt { display: flex; align-items: flex-start; gap: 8px; }
+.sitem .lt b { flex: 1; font-size: 16px; }
+.sitem .st { flex: none; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 2px 8px; background: #e4e3de; color: var(--sub); }
+.sitem .lm { font-size: 13px; color: var(--sub); }
+.sitem .lg { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 760px) {
+  .sdlg { margin-top: 12px; max-height: calc(100dvh - 24px); }
+  .sdlg > div { max-height: calc(100dvh - 24px); }
+  .sh { padding: 14px 68px 14px 16px; }
+  .sh .close { right: 12px; }
+  .sb { padding: 16px; }
 }

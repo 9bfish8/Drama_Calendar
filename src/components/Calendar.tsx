@@ -20,9 +20,9 @@ const fmt = (s: string) => {
   return `${d.getUTCFullYear()}.${d.getUTCMonth() + 1}.${d.getUTCDate()} (${W[d.getUTCDay()]})`;
 };
 
-const CH: Record<Channel, string> = { tvN: "tvN", SBS: "SBS", MBC: "MBC", KBS: "KBS2" };
+const CH: Record<Channel, string> = { tvN: "tvN", SBS: "SBS", MBC: "MBC", KBS: "KBS2", JTBC: "JTBC" };
 const CHS = Object.keys(CH) as Channel[];
-const ORD: Record<Channel, number> = { tvN: 0, SBS: 1, MBC: 2, KBS: 3 };
+const ORD: Record<Channel, number> = { tvN: 0, SBS: 1, MBC: 2, KBS: 3, JTBC: 4 };
 /** 달력에 보여 줄 연도 (2025년은 아직 자료가 없어 건너뜀) */
 const YEARS = [2024, 2026, 2027];
 const Y0 = pd(`${YEARS[0]}-01-01`);
@@ -46,6 +46,8 @@ function slot(d: Drama): string {
   if (w === "1,2") return "월화드라마";
   if (w === "3,4") return "수목드라마";
   if (w === "4") return "목요드라마";
+  if (w === "5") return "금요드라마";
+  if (w === "3") return "수요드라마";
   return "드라마";
 }
 
@@ -84,6 +86,41 @@ const startYm = (d: Drama): [number, number] | null => {
   const [y, m] = d.s.split("-").map(Number);
   return [y, m - 1];
 };
+/* ---------- 검색 ---------- */
+const CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+const norm = (s: string) => s.toLowerCase().replace(/[\s·,.!?:'"()\-]/g, "");
+/** 한글 초성만 뽑기: "눈물의 여왕" → "ㄴㅁㅇㅇㅇ" */
+const chosung = (s: string) =>
+  [...norm(s)].map((ch) => {
+    const c = ch.charCodeAt(0) - 0xac00;
+    return c >= 0 && c < 11172 ? CHO[Math.floor(c / 588)] : ch;
+  }).join("");
+const SEARCH = DRAMAS.map((d) => ({
+  d,
+  t: norm(d.t),
+  cho: chosung(d.t),
+  a: norm(d.a),
+  etc: norm(`${d.g} ${d.c === "KBS" ? "KBS2 KBS" : d.c} ${d.s.slice(0, 4)} ${d.e?.slice(0, 4) ?? ""}`),
+}));
+/** 제목 > 초성 > 출연 > 장르·방송사·연도 순으로 점수를 매겨 최대 40개 */
+function searchDramas(q: string): Drama[] {
+  const n = norm(q);
+  if (!n) return [];
+  const onlyCho = /^[ㄱ-ㅎ]+$/.test(n);
+  const scored: { d: Drama; sc: number }[] = [];
+  for (const x of SEARCH) {
+    let sc = 0;
+    if (x.t === n) sc = 100;
+    else if (x.t.startsWith(n)) sc = 80;
+    else if (x.t.includes(n)) sc = 60;
+    else if (onlyCho && x.cho.includes(n)) sc = 50;
+    else if (x.a.includes(n)) sc = 40;
+    else if (x.etc.includes(n)) sc = 20;
+    if (sc) scored.push({ d: x.d, sc });
+  }
+  return scored.sort((p, q2) => q2.sc - p.sc || q2.d.s.localeCompare(p.d.s)).slice(0, 40).map((x) => x.d);
+}
+
 /** 그해에 방영했거나 방영 예정인 작품 (시작·종영 연도로 판단) */
 const inYear = (d: Drama, y: number) => Number(d.s.slice(0, 4)) <= y && Number((d.e ?? d.s).slice(0, 4)) >= y;
 const ymd = (s: string, withYear = true) => {
@@ -132,6 +169,8 @@ export default function Calendar() {
   const [myLikes, setMyLikes] = useState<Record<string, string>>({});
   const [likeBusy, setLikeBusy] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const [ptab, setPtab] = useState<"review" | "rating" | "like">("review");
   const [list, setList] = useState<ReviewList>(EMPTY_LIST);
   const [authState, setAuthState] = useState<AuthState>("load");
@@ -140,6 +179,7 @@ export default function Calendar() {
 
   const dlg = useRef<HTMLDialogElement>(null);
   const pdlg = useRef<HTMLDialogElement>(null);
+  const sdlg = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -178,6 +218,13 @@ export default function Calendar() {
     if (!openId && el.open) el.close();
     setErr("");
   }, [openId]);
+
+  useEffect(() => {
+    const el = sdlg.current;
+    if (!el) return;
+    if (searchOpen && !el.open) el.showModal();
+    if (!searchOpen && el.open) el.close();
+  }, [searchOpen]);
 
   useEffect(() => {
     const el = pdlg.current;
@@ -433,6 +480,8 @@ export default function Calendar() {
     );
   };
 
+  const results = searchOpen ? searchDramas(query) : [];
+
   const ranked = DRAMAS.filter((d) => on.has(d.c) && avg(d.id))
     .sort((p, q) => avg(q.id) - avg(p.id) || stats[q.id].n - stats[p.id].n)
     .slice(0, 8);
@@ -493,6 +542,12 @@ export default function Calendar() {
                   {CH[c]}
                 </button>
               ))}
+              <button className="sbtn" aria-label="드라마 검색" onClick={() => setSearchOpen(true)}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="M20 20l-4-4" />
+                </svg>
+              </button>
               {authState === "in" ? (
                 <button className="xbtn" onClick={() => setProfileOpen(true)}>
                   <PersonIcon />내 프로필
@@ -517,7 +572,7 @@ export default function Calendar() {
                 뭐 보지?
               </h1>
               <p className="lede">
-                SBS · KBS2 · MBC · tvN 미니시리즈와 주말극 {AIRED.length}편(2024 · 2026년), 2027년 공개 예정작 {UPCOMING.length}편을 한 달력에 모았어요.
+                SBS · KBS2 · MBC · tvN · JTBC 미니시리즈와 주말극 {AIRED.length}편(2024 · 2026년), 2027년 공개 예정작 {UPCOMING.length}편을 한 달력에 모았어요.
               </p>
             </div>
             {tonight.length ? (
@@ -828,6 +883,9 @@ export default function Calendar() {
             그리고 1~2회짜리 단막극. 2025년 방영작은 아직 넣지 않았어요.
           </p>
           <p>
+            <b>JTBC</b> — 새로 만든 미니시리즈만 넣었어요. 예전 작품을 다시 편성한 경우(2026년 조선혼담공작소 꽃파당)는 뺐어요.
+          </p>
+          <p>
             <b>표시 기준</b> — 정규 방송 요일로 날짜를 채웠어요(결방·연속 편성 미반영). 방영 중인 작품의 종영일은 예정일이고, 2027년 신작은 첫 방송일만
             표시해요. &apos;확정&apos;이 아닌 날짜는 DramaWiki 예정 목록 기준이라 바뀔 수 있어요.
           </p>
@@ -1040,6 +1098,81 @@ export default function Calendar() {
                     </button>
                   )}
                 </section>
+              )}
+            </div>
+          </div>
+        )}
+      </dialog>
+
+      <dialog
+        ref={sdlg}
+        className="sdlg"
+        aria-label="드라마 검색"
+        onClose={() => setSearchOpen(false)}
+        onClick={(e) => e.target === sdlg.current && setSearchOpen(false)}
+      >
+        {searchOpen && (
+          <div>
+            <div className="sh">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="M20 20l-4-4" />
+              </svg>
+              <input
+                type="search"
+                autoFocus
+                value={query}
+                maxLength={40}
+                aria-label="제목, 배우, 장르로 검색"
+                placeholder="제목, 배우, 장르 (초성도 돼요)"
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <button className="close" aria-label="닫기" onClick={() => setSearchOpen(false)}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+            </div>
+            <div className="sb">
+              {!norm(query) ? (
+                <div className="shint">
+                  <p>예: 눈물의 여왕 · ㄴㅁㅇㅇㅇ · 박서준 · 사극 · JTBC 2026</p>
+                  <div className="schips">
+                    {["로맨틱 코미디", "사극", "스릴러", "JTBC", "2027"].map((w) => (
+                      <button key={w} onClick={() => setQuery(w)}>
+                        {w}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : results.length ? (
+                <>
+                  <p className="scount" aria-live="polite">
+                    {results.length === 40 ? "40편 이상" : `${results.length}편`} 찾았어요
+                  </p>
+                  <ul className="slist">
+                    {results.map((d) => (
+                      <li key={d.id}>
+                        <button className="sitem" style={cv(d.c)} onClick={() => setOpenId(d.id)}>
+                          <span className="lt">
+                            <b>{d.t}</b>
+                            <span className="st">{status(d, today)}</span>
+                          </span>
+                          <span className="lm">
+                            {CH[d.c]} · {d.u ? "2027 신작" : slot(d)} · {period(d)}
+                          </span>
+                          <span className="lg">
+                            {d.g} · {d.a}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : (
+                <p className="sempty" aria-live="polite">
+                  &lsquo;{query}&rsquo;에 맞는 드라마가 없어요. 다른 제목이나 배우 이름으로 찾아보세요.
+                </p>
               )}
             </div>
           </div>

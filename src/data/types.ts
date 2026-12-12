@@ -1,4 +1,4 @@
-export type Channel = "tvN" | "SBS" | "MBC" | "KBS";
+export type Channel = "tvN" | "SBS" | "MBC" | "KBS" | "JTBC";
 
 export interface Drama {
   /** 고정 ID — 별점이 이 값으로 저장되므로 바꾸지 말 것 */
